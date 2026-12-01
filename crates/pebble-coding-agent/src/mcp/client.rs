@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use reqwest::header::{CONNECTION, HeaderMap, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
-    CancelledNotificationParam, ClientCapabilities, ClientInfo, ClientRequest, Implementation,
-    ProtocolVersion, RawContent, RequestId, ServerResult,
+    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest, ContentBlock,
+    Implementation, ProtocolVersion, RequestId, ServerResult,
 };
 use rmcp::service::{
     Peer, PeerRequestOptions, RequestHandle, RoleClient, RunningService, ServiceError,
@@ -231,7 +231,7 @@ impl OwnedResources {
 /// The live connection to one server.
 pub(super) struct Connection {
     peer:                Peer<RoleClient>,
-    service:             Mutex<Option<RunningService<RoleClient, ClientInfo>>>,
+    service:             Mutex<Option<RunningService<RoleClient, ClientConfig>>>,
     tool_timeout:        Duration,
     /// The process and the route of an environment-hosted server.
     owned:               OwnedResources,
@@ -265,7 +265,7 @@ impl HandshakeFailure {
 }
 
 /// The protocol handshake, or the way it did not happen.
-type Handshake = Result<RunningService<RoleClient, ClientInfo>, HandshakeFailure>;
+type Handshake = Result<RunningService<RoleClient, ClientConfig>, HandshakeFailure>;
 
 impl Connection {
     /// Launches or reaches the server, completes the handshake, and lists its
@@ -401,9 +401,15 @@ async fn connect(
     environment: &Arc<dyn Environment>,
     routes: Option<&Arc<dyn PortRoutes>>,
     owned: &mut OwnedResources,
-) -> Result<(RunningService<RoleClient, ClientInfo>, Vec<DiscoveredTool>), StartError> {
+) -> Result<
+    (
+        RunningService<RoleClient, ClientConfig>,
+        Vec<DiscoveredTool>,
+    ),
+    StartError,
+> {
     let startup = server.startup_timeout;
-    let info = ClientInfo::new(
+    let info = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("pebble", env!("CARGO_PKG_VERSION")),
     )
@@ -463,8 +469,8 @@ async fn connect(
     if let Some(peer_info) = service.peer().peer_info() {
         tracing::info!(
             server = %server.name,
-            server_name = %peer_info.server_info.name,
-            server_version = %peer_info.server_info.version,
+            server_name = peer_info.server_info.as_ref().map(|info| info.name.as_str()),
+            server_version = peer_info.server_info.as_ref().map(|info| info.version.as_str()),
             "MCP server initialized"
         );
     }
@@ -507,10 +513,10 @@ struct StdioProcess<'a> {
 async fn start_stdio(
     server_name: &str,
     process: &StdioProcess<'_>,
-    info: ClientInfo,
+    info: ClientConfig,
     cancel: &CancellationToken,
     startup: Duration,
-) -> Result<RunningService<RoleClient, ClientInfo>, StartError> {
+) -> Result<RunningService<RoleClient, ClientConfig>, StartError> {
     let (program, args) = process
         .command
         .split_first()
@@ -584,11 +590,11 @@ async fn start_http(
     protocol: McpHttpProtocol,
     url: &str,
     headers: &BTreeMap<String, String>,
-    info: ClientInfo,
+    info: ClientConfig,
     cancel: &CancellationToken,
     startup: Duration,
     began: Instant,
-) -> Result<RunningService<RoleClient, ClientInfo>, StartError> {
+) -> Result<RunningService<RoleClient, ClientConfig>, StartError> {
     let deadline = began + startup;
     probe_until_ready(url, headers, deadline)
         .await
@@ -627,11 +633,11 @@ async fn start_in_environment(
     hosted: &HostedServer<'_>,
     environment: &Arc<dyn Environment>,
     routes: Option<&Arc<dyn PortRoutes>>,
-    info: ClientInfo,
+    info: ClientConfig,
     cancel: &CancellationToken,
     startup: Startup,
     owned: &mut OwnedResources,
-) -> Result<RunningService<RoleClient, ClientInfo>, StartError> {
+) -> Result<RunningService<RoleClient, ClientConfig>, StartError> {
     let port = hosted.port;
     owned.process =
         Some(launch_in_environment(environment, server_name, hosted.command, hosted.env).await?);
@@ -686,7 +692,7 @@ async fn start_in_environment(
 
 /// Runs the protocol handshake over `transport`, giving it `within`.
 async fn handshake<T, E, A>(
-    info: ClientInfo,
+    info: ClientConfig,
     transport: T,
     cancel: &CancellationToken,
     within: Duration,
@@ -713,7 +719,7 @@ async fn connect_http(
     protocol: McpHttpProtocol,
     url: &str,
     headers: &BTreeMap<String, String>,
-    info: ClientInfo,
+    info: ClientConfig,
     cancel: &CancellationToken,
     within: Duration,
 ) -> Result<Handshake, StartError> {
@@ -870,10 +876,10 @@ pub(super) fn shell_quote(text: &str) -> String {
 }
 
 async fn notify_cancelled(peer: &Peer<RoleClient>, id: RequestId, reason: &str) {
-    let notification = CancelledNotification::new(CancelledNotificationParam {
-        request_id: id,
-        reason:     Some(reason.to_owned()),
-    });
+    let notification = CancelledNotification::new(CancelledNotificationParam::new(
+        Some(id),
+        Some(reason.to_owned()),
+    ));
     let _ = peer.send_notification(notification.into()).await;
 }
 
@@ -883,13 +889,17 @@ fn outcome_of(result: &CallToolResult) -> CallOutcome {
     let text = result
         .content
         .iter()
-        .map(|part| match &part.raw {
-            RawContent::Text(text) => text.text.clone(),
-            RawContent::Image(_) => "[image content]".to_owned(),
-            RawContent::Audio(_) => "[audio content]".to_owned(),
-            RawContent::Resource(_) | RawContent::ResourceLink(_) => {
+        .map(|part| match part {
+            ContentBlock::Text(text) => text.text.clone(),
+            ContentBlock::Image(_) => "[image content]".to_owned(),
+            ContentBlock::Audio(_) => "[audio content]".to_owned(),
+            ContentBlock::Resource(_) | ContentBlock::ResourceLink(_) => {
                 "[resource content]".to_owned()
             }
+            // The content enum is non-exhaustive upstream; anything new is
+            // not a text part, so it reads as a placeholder like the other
+            // non-text kinds.
+            _ => "[unsupported content]".to_owned(),
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -920,7 +930,7 @@ fn header_map(
 
 #[cfg(test)]
 mod tests {
-    use rmcp::model::Content;
+    use rmcp::model::ContentBlock;
 
     use super::*;
 
@@ -932,13 +942,16 @@ mod tests {
 
     #[test]
     fn call_results_join_text_and_mark_errors() {
-        let ok = CallToolResult::success(vec![Content::text("line 1"), Content::text("line 2")]);
+        let ok = CallToolResult::success(vec![
+            ContentBlock::text("line 1"),
+            ContentBlock::text("line 2"),
+        ]);
         assert!(matches!(outcome_of(&ok), CallOutcome::Ok(text) if text == "line 1\nline 2"));
-        let error = CallToolResult::error(vec![Content::text("something failed")]);
+        let error = CallToolResult::error(vec![ContentBlock::text("something failed")]);
         assert!(
             matches!(outcome_of(&error), CallOutcome::ToolError(text) if text == "something failed")
         );
-        let image = CallToolResult::success(vec![Content::image("base64data", "image/png")]);
+        let image = CallToolResult::success(vec![ContentBlock::image("base64data", "image/png")]);
         assert!(matches!(outcome_of(&image), CallOutcome::Ok(text) if text == "[image content]"));
     }
 

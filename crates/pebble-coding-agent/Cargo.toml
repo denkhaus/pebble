@@ -58,11 +58,11 @@ tokio = { workspace = true, features = [
 tokio-util.workspace = true
 tracing.workspace = true
 uuid = { version = "1.18.1", features = ["v4"] }
-# The MCP client and its HTTP transports. rmcp 1.7 targets the reqwest line
+# The MCP client and its HTTP transports. rmcp 3.9 targets the reqwest line
 # lithos-llm locks (0.13); the `reqwest` feature selects rustls as lithos-llm
 # does. `sse-stream` and `url` back the legacy SSE transport, which rmcp no
 # longer ships as a client.
-rmcp = { version = "=1.7.0", default-features = false, features = [
+rmcp = { version = "=3.9.0", default-features = false, features = [
   "client",
   "reqwest",
   "transport-child-process",
