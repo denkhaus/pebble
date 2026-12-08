@@ -82,6 +82,11 @@ pub struct Question {
     pub header:            Option<String>,
     /// The question as it should be shown, header included.
     pub text:              String,
+    /// What a person should read before answering, when the model wrote a
+    /// pitch: the why behind the question, as Markdown the host shows above
+    /// the answer controls. Optional — a question without one still works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context:           Option<String>,
     /// What the question expects back.
     pub kind:              QuestionKind,
     /// The options offered, in the order they should be shown.
@@ -249,6 +254,7 @@ mod tests {
             original_question: text.to_owned(),
             header:            Some("Deploy".to_owned()),
             text:              format!("Deploy\n\n{text}"),
+            context:           None,
             kind:              QuestionKind::MultipleChoice,
             options:           vec![QuestionOption {
                 key: "yes".to_owned(),

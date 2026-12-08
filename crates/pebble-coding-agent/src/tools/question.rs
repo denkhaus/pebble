@@ -73,6 +73,8 @@ struct OpenAiQuestion {
     header:   String,
     question: String,
     #[serde(default)]
+    context:  Option<String>,
+    #[serde(default)]
     options:  Vec<OpenAiOption>,
 }
 
@@ -95,6 +97,8 @@ struct AnthropicQuestion {
     question:     String,
     #[serde(default)]
     header:       Option<String>,
+    #[serde(default)]
+    context:      Option<String>,
     #[serde(default)]
     options:      Vec<AnthropicOption>,
     #[serde(default)]
@@ -171,6 +175,12 @@ pub fn make_openai_question_tool() -> RegisteredTool {
                                 "id": { "type": "string" },
                                 "header": { "type": "string" },
                                 "question": { "type": "string" },
+                                "context": {
+                                    "description": "Optional Markdown context shown to the \
+                                     user above the questions: the why behind them, written \
+                                     BEFORE the questions so they can be answered responsibly.",
+                                    "type": "string"
+                                },
                                 "options": {
                                     "type": "array",
                                     "items": {
@@ -225,6 +235,12 @@ pub fn make_anthropic_question_tool() -> RegisteredTool {
                             "properties": {
                                 "question": { "type": "string" },
                                 "header": { "type": "string" },
+                                "context": {
+                                    "description": "Optional Markdown context shown to the \
+                                     user above the questions: the why behind them, written \
+                                     BEFORE the questions so they can be answered responsibly.",
+                                    "type": "string"
+                                },
                                 "options": {
                                     "type": "array",
                                     "items": {
@@ -287,6 +303,10 @@ pub fn make_claude5_question_tool() -> RegisteredTool {
                                 },
                                 "header": {
                                     "description": "Very short label displayed as a chip/tag (max 12 chars).",
+                                    "type": "string"
+                                },
+                                "context": {
+                                    "description": "Optional Markdown context shown to the user above the questions: the why behind them, written BEFORE the questions so they can be answered responsibly.",
                                     "type": "string"
                                 },
                                 "options": {
@@ -392,6 +412,7 @@ fn normalize_openai_questions(args: OpenAiQuestionToolArgs) -> Result<Vec<Questi
                 text: display_text(Some(question.header.as_str()), &question.question),
                 header: Some(question.header),
                 original_question,
+                context: question.context,
                 kind: QuestionKind::MultipleChoice,
                 options: options_from_openai(question.options),
                 allow_freeform: true,
@@ -456,6 +477,7 @@ fn normalize_anthropic_questions(
                 text,
                 header,
                 original_question,
+                context: question.context,
                 kind: if question.multi_select {
                     QuestionKind::MultiSelect
                 } else {
@@ -879,6 +901,22 @@ mod tests {
             vec!["questions"]
         );
         assert_eq!(schema["properties"]["questions"]["maxItems"], json!(4));
+        // The context pitch is declared optional: present in properties, absent
+        // from required, so a strict model can send it and may also omit it.
+        assert_eq!(
+            schema["properties"]["questions"]["items"]["properties"]
+                .as_object()
+                .expect("the question item has properties")
+                .contains_key("context"),
+            true
+        );
+        assert!(
+            !schema["properties"]["questions"]["items"]["required"]
+                .as_array()
+                .expect("the question item has required")
+                .iter()
+                .any(|name| name == "context")
+        );
         assert!(registry.get("request_user_input").is_none());
     }
 
@@ -896,6 +934,78 @@ mod tests {
                 "request_user_input"
             );
         }
+    }
+
+    // --- the context pitch ---
+
+    /// The pitch rides every naming variant, carried unchanged into pebble's
+    /// own question.
+    #[test]
+    fn the_context_pitch_rides_every_naming_variant() {
+        let pitch = "## Why\nThe fork blocks the queue.";
+
+        let openai: OpenAiQuestionToolArgs = serde_json::from_value(json!({
+            "questions": [{
+                "id": "q1",
+                "header": "Decision",
+                "question": "Which path?",
+                "context": pitch,
+                "options": [{ "label": "Ship" }]
+            }]
+        }))
+        .expect("the payload parses");
+        let questions = normalize_openai_questions(openai).expect("the payload normalizes");
+        assert_eq!(questions[0].context.as_deref(), Some(pitch));
+
+        let anthropic: AnthropicQuestionToolArgs = serde_json::from_value(json!({
+            "questions": [{
+                "question": "Which path?",
+                "header": "Path",
+                "context": pitch,
+                "multiSelect": false,
+                "options": [
+                    {"label": "Ship", "description": "Merge now"},
+                    {"label": "Hold", "description": "Wait for the queue"}
+                ]
+            }]
+        }))
+        .expect("the payload parses");
+        let questions = normalize_anthropic_questions(anthropic, &CLAUDE5_QUESTION_LIMITS)
+            .expect("the payload normalizes");
+        assert_eq!(questions[0].context.as_deref(), Some(pitch));
+    }
+
+    /// The field is optional everywhere: a question without a pitch still
+    /// normalizes, under the lenient and the strict contract alike.
+    #[test]
+    fn a_question_without_a_context_pitch_still_normalizes() {
+        let openai: OpenAiQuestionToolArgs = serde_json::from_value(json!({
+            "questions": [{
+                "id": "q1",
+                "header": "Decision",
+                "question": "Which path?",
+                "options": [{ "label": "Ship" }]
+            }]
+        }))
+        .expect("the payload parses");
+        let questions = normalize_openai_questions(openai).expect("the payload normalizes");
+        assert_eq!(questions[0].context, None);
+
+        let anthropic: AnthropicQuestionToolArgs = serde_json::from_value(json!({
+            "questions": [{
+                "header": "Approach",
+                "question": "Which approach?",
+                "multiSelect": false,
+                "options": [
+                    {"label": "Simple", "description": "One"},
+                    {"label": "Flexible", "description": "Two"}
+                ]
+            }]
+        }))
+        .expect("the payload parses");
+        let questions = normalize_anthropic_questions(anthropic, &CLAUDE5_QUESTION_LIMITS)
+            .expect("the payload normalizes");
+        assert_eq!(questions[0].context, None);
     }
 
     // --- the Claude 5 contract ---
