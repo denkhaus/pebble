@@ -17,6 +17,9 @@ use pebble_agent::ToolScheduling;
 use tokio::task;
 use tracing::{debug, warn};
 
+// Fork (denkhaus/work#2136): the sibling module that states the timeout
+// cap the executor below clamps at, and logs the clamp when it happens.
+use super::fork_timeout_cap;
 use crate::char_boundary::floor_char_boundary;
 use crate::config::NativeToolOptions;
 use crate::environment::{ExecOutcome, ExecOutputSink, ExecOutputStream, ExecRequest};
@@ -42,15 +45,16 @@ pub fn make_shell_tool() -> RegisteredTool {
 ///
 /// The model may ask for its own timeout; the tool takes the smaller of that
 /// and [`max_command_timeout_ms`](NativeToolOptions::max_command_timeout_ms).
+/// The description states both numbers and what happens to a request above
+/// the cap (fork, denkhaus/work#2136), so a timeout the tool will clamp is
+/// visible before it is requested.
 #[must_use]
 pub fn make_shell_tool_with_options(options: &NativeToolOptions) -> RegisteredTool {
     let default_timeout = options.default_command_timeout_ms;
     let max_timeout = options.max_command_timeout_ms;
     RegisteredTool::new(ToolDefinition::function(
             NativeTool::Shell.canonical_name(),
-            "Execute Bash commands for terminal operations, package managers, tests and builds. \
-             Use dedicated tools for file reads, file edits, filename searches, and content \
-             searches. Provide timeout_ms for long-running commands.",
+            fork_timeout_cap::shell_tool_description(default_timeout, max_timeout),
             serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -63,9 +67,11 @@ pub fn make_shell_tool_with_options(options: &NativeToolOptions) -> RegisteredTo
         ), Arc::new(move |args, ctx| {
             Box::pin(async move {
                 let command = required_str(&args, "command")?;
-                let timeout_ms = optional_integer_arg(&args, "timeout_ms")
-                    .unwrap_or(default_timeout)
-                    .min(max_timeout);
+                let timeout_ms = fork_timeout_cap::effective_timeout_ms(
+                    optional_integer_arg(&args, "timeout_ms"),
+                    default_timeout,
+                    max_timeout,
+                );
 
                 run_shell_command(&ctx, command, timeout_ms, None).await
             })

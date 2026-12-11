@@ -22,6 +22,9 @@
 // application outside pebble names is the flat facade below.
 pub(crate) mod apply_patch;
 pub(crate) mod files;
+// Fork (denkhaus/work#2136): the shell tool's timeout cap, stated in its
+// description and logged when clamped — see the module's docs.
+pub(crate) mod fork_timeout_cap;
 pub(crate) mod question;
 pub(crate) mod search;
 pub(crate) mod shell;
