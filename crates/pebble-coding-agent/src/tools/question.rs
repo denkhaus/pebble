@@ -903,12 +903,11 @@ mod tests {
         assert_eq!(schema["properties"]["questions"]["maxItems"], json!(4));
         // The context pitch is declared optional: present in properties, absent
         // from required, so a strict model can send it and may also omit it.
-        assert_eq!(
+        assert!(
             schema["properties"]["questions"]["items"]["properties"]
                 .as_object()
                 .expect("the question item has properties")
-                .contains_key("context"),
-            true
+                .contains_key("context")
         );
         assert!(
             !schema["properties"]["questions"]["items"]["required"]

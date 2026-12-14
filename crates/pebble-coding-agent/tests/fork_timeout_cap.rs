@@ -14,13 +14,14 @@
 //! when a vendor import from a fork state without this feature rewrites
 //! the tree cleanly.
 
+use lithos_llm::types::ToolDefinitionKind;
 use pebble_coding_agent::tools::{NativeToolOptions, make_shell_tool_with_options};
 
 fn description_of(options: &NativeToolOptions) -> String {
     make_shell_tool_with_options(options)
         .definition()
         .description
-        .to_owned()
+        .clone()
 }
 
 /// The red-first pin from the finding: with the default options (600000 ms
@@ -65,7 +66,7 @@ fn the_description_names_the_options_that_built_it() {
 fn the_wire_schema_is_unchanged() {
     let tool = make_shell_tool_with_options(&NativeToolOptions::default());
     let schema = match &tool.definition().kind {
-        lithos_llm::types::ToolDefinitionKind::Function { input_schema } => input_schema,
+        ToolDefinitionKind::Function { input_schema } => input_schema,
         other => panic!("the shell tool must stay a function tool, got {other:?}"),
     };
 

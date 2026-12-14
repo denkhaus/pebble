@@ -46,7 +46,7 @@ impl Environment for DenyExecEnvironment {
         &self.working_directory
     }
 
-    fn platform(&self) -> &str {
+    fn platform(&self) -> &'static str {
         "unknown"
     }
 
